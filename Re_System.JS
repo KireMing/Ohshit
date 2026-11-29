@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         系统管理面板
 // @namespace    http://tampermonkey.net/
-// @version      8.3.8
+// @version      8.4.0
 // @description  系统管理面板
 // @icon         https://p3-pc.douyinpic.com/img/aweme-avatar/douyin-user-image-file_d94be463567406ff89d93cbd2c6d4290~c5_300x300.jpeg
 // @author       KireMing
@@ -139,7 +139,7 @@
             <div class="re-panel-header">
                 <div class="re-panel-header-left">
                     <span class="re-panel-title">系统管理面板</span>
-                    <span class="re-panel-version">V8.3.8</span>
+                    <span class="re-panel-version">V8.4.0</span>
                     <span class="re-review-energy" id="re-review-energy" style="display:none;"><span class="re-review-energy-bar"><span class="re-review-energy-fill"></span><span class="re-review-energy-pct">0%</span></span><span class="re-review-energy-count">0/0</span></span>
                 </div>
                 <span class="re-header-data">【客户办单：数据丢失】 你 0岁 数据丢失【SJMM旗舰店】</span>
@@ -8412,7 +8412,11 @@
         if (document.querySelector('#re-expand-restrict-badge .re-history-same-model')) tags.push('历史同机型');
         if (typeof isSameDeviceModel === 'function' && isSameDeviceModel()) tags.push('设备相同');
         if (isHuaweiSeries()) tags.push('华为系列');
-        if (!noLockModeActive && getCurrentAppStoreRestrictionLevel()) tags.push('AppStore限制');
+        if (!noLockModeActive) {
+            const appStoreMode = getAppStoreBadgeMode();
+            if (appStoreMode === 'both') tags.push('双限');
+            else if (appStoreMode === 'plan2') tags.push('单限');
+        }
         try {
             const headerText = panel.querySelector('.re-header-data')?.textContent || '';
             const orderCountMatch = headerText.match(/客户办单[：:](\d+)次/);
@@ -8429,9 +8433,15 @@
     function getHistoryRecordTags(record) {
         const tags = Array.isArray(record.tags) ? record.tags.slice() : [];
         if (/huawei/i.test(record.model || '') && !tags.includes('华为系列')) tags.push('华为系列');
-        const hasAppStoreRemark = String(record.preview || '').split(/[；;]/)
-            .some(segment => segment.trim().replace(/^客服备注[：:]\s*/, '') === APPSTORE_RESTRICTION_REMARK_LEGACY);
-        if (hasAppStoreRemark && !tags.includes('AppStore限制')) tags.push('AppStore限制');
+        const remarkText = String(record.preview || '').replace(/[【】]/g, '');
+        const hasLegacy = remarkText.includes('需限制AppStore')
+            || remarkText.includes('方案1和2均需限制AppStore')
+            || remarkText.includes('仅方案2需限制AppStore');
+        const hasBoth = remarkText.includes(APPSTORE_RESTRICTION_REMARK_BOTH);
+        const hasPlan2 = remarkText.includes(APPSTORE_RESTRICTION_REMARK_PLAN2);
+        // 旧标签 AppStore限制 无法区分单双限，按双限展示；新记录直接读快照文案。
+        if ((hasLegacy || hasBoth) && !tags.includes('双限') && !tags.includes('AppStore限制')) tags.push('双限');
+        if (hasPlan2 && !hasBoth && !tags.includes('单限')) tags.push('单限');
         return tags;
     }
 
@@ -8445,7 +8455,7 @@
     // 历史标签筛选状态（月份标题右侧下拉，全局生效）
     let historyTagFilter = '';
 
-    const HISTORY_TAG_OPTIONS = ['无锁模式', '复购客户', '超龄客户', '设备相同', '历史同机型', '华为系列', 'AppStore限制'];
+    const HISTORY_TAG_OPTIONS = ['无锁模式', '复购客户', '超龄客户', '设备相同', '历史同机型', '华为系列', '双限', '单限'];
 
     // 筛选下拉的选项 HTML（月份标题与空态操作栏共用）
     function buildTagFilterOptionsHtml() {
@@ -11720,6 +11730,7 @@
     let cachedDiscount = null;
     let cachedShop = '';
     let cachedProductModel = '';
+    let cachedPackageInfo = '';
 
     function readProductModel() {
         const cell = getCurrentProductCell();
@@ -11746,9 +11757,9 @@
         return !!(userToken && orderToken && userToken === orderToken);
     }
 
-    // 按本单商品机型识别华为系列，不区分大小写。
+    // 按本单商品机型或套餐信息识别华为系列，不区分大小写。
     function isHuaweiSeries() {
-        return /huawei/i.test(cachedProductModel);
+        return /huawei/i.test(cachedProductModel) || /华为/.test(cachedPackageInfo);
     }
 
     function syncHuaweiExpandRestriction() {
@@ -11782,11 +11793,14 @@
     }
 
     // AppStore 管控：按本单商品及本单综合风险判断；方案二必存在且固定限制。
-    const APPSTORE_RESTRICTION_REMARK_LEGACY = '【需限制AppStore】';
-    const APPSTORE_RESTRICTION_REMARK_BOTH = '【方案1和2均需限制AppStore】';
-    const APPSTORE_RESTRICTION_REMARK_PLAN2 = '【仅方案2需限制AppStore】';
-    const APPSTORE_RESTRICTION_REMARKS = [
-        APPSTORE_RESTRICTION_REMARK_LEGACY,
+    // 三档：双限（命中限制）/ 单限（未命中但有方案二）/ 不写（未命中且无方案二）
+    const APPSTORE_RESTRICTION_REMARK_BOTH = '方案一：限制Appstore、方案二：限制Appstore+限制ID';
+    const APPSTORE_RESTRICTION_REMARK_PLAN2 = '方案一：正常上锁、方案二：限制Appstore+限制ID';
+    // 旧版整段标记（含【】）与新版方案文案统一去掉括号后比对，便于清理历史数据
+    const APPSTORE_REMARK_MARKERS = [
+        '需限制AppStore',
+        '方案1和2均需限制AppStore',
+        '仅方案2需限制AppStore',
         APPSTORE_RESTRICTION_REMARK_BOTH,
         APPSTORE_RESTRICTION_REMARK_PLAN2
     ];
@@ -11844,7 +11858,10 @@
 
     function getAppStoreBadgeMode() {
         if (isAppStoreNoLockMode()) return 'none';
-        return getCurrentAppStoreRestrictionLevel() ? 'both' : 'plan2';
+        if (getCurrentAppStoreRestrictionLevel()) return 'both';
+        // 单限只限制方案二：拓展未打开或没选方案二时，没有方案二可限制
+        if (isPlanTwoSelected()) return 'plan2';
+        return 'none';
     }
 
     function getAppStoreBadgeText(mode) {
@@ -11853,13 +11870,15 @@
 
     function getAppStoreBadgeTooltip(mode) {
         const base = mode === 'both'
-            ? '双限：方案1、方案2均需限制AppStore下载。\n方案1：限制AppStore，ID可更换。\n方案2：限制AppStore，ID不可更换。'
-            : '单限：仅方案2需限制AppStore下载。\n方案1：正常上锁，ID可更换。\n方案2：限制AppStore，ID不可更换。';
+            ? '双限：方案1、方案2均需限制AppStore下载。\n方案一：限制Appstore，ID可更换。\n方案二：限制Appstore，ID不可更换。'
+            : '单限：仅方案2需限制AppStore下载。\n方案一：正常上锁，ID可更换。\n方案二：限制Appstore，ID不可更换。';
         return base + '\n\n参考话术：\n' + APPSTORE_REFERENCE_SPEECH;
     }
 
     function getAppStoreSpecialRemarkText(mode) {
-        return mode === 'both' ? APPSTORE_RESTRICTION_REMARK_BOTH : APPSTORE_RESTRICTION_REMARK_PLAN2;
+        if (mode === 'both') return APPSTORE_RESTRICTION_REMARK_BOTH;
+        if (mode === 'plan2') return APPSTORE_RESTRICTION_REMARK_PLAN2;
+        return '';
     }
 
     function isPlanTwoSelected() {
@@ -11869,20 +11888,43 @@
         return !!(expandType && String(expandType.value || '').includes('方案二'));
     }
 
+    // 特殊备注整段用【】包裹：内部读写一律先拆括号，写完再包回去。
+    function unwrapSpecialRemark(text) {
+        const value = String(text || '').trim();
+        if (value.length >= 2 && value.startsWith('【') && value.endsWith('】')) {
+            return value.slice(1, -1).trim();
+        }
+        return value;
+    }
+
+    function wrapSpecialRemark(text) {
+        const inner = String(text || '').trim();
+        return inner ? '【' + inner + '】' : '';
+    }
+
     function composeAppStoreSpecialRemark(text, desiredRemark) {
-        const original = String(text || '');
-        const segments = original.split(/[；;]/).map(segment => segment.trim()).filter(Boolean);
-        const stripMarker = (segment) => {
-            let value = segment;
-            for (const marker of APPSTORE_RESTRICTION_REMARKS) {
-                if (value === marker) return '';
-                if (value.startsWith(marker)) value = value.slice(marker.length).trim();
+        const segments = unwrapSpecialRemark(text).split(/[；;]/).map(segment => segment.trim()).filter(Boolean);
+        const cleaned = [];
+        for (const segment of segments) {
+            const bare = segment.replace(/^【+/, '').replace(/】+$/, '').trim();
+            let matched = '';
+            for (const marker of APPSTORE_REMARK_MARKERS) {
+                if (bare === marker || bare.startsWith(marker)) {
+                    matched = marker;
+                    break;
+                }
             }
-            return value;
-        };
-        const base = segments.map(stripMarker).filter(Boolean).join('；');
-        if (!desiredRemark) return base;
-        return base ? base + '；' + desiredRemark : desiredRemark;
+            if (!matched) {
+                cleaned.push(segment);
+                continue;
+            }
+            // 标记后面紧挨着用户手写内容时，只删标记本身
+            const rest = bare.slice(matched.length).replace(/^[、，,\s]+/, '').trim();
+            if (rest) cleaned.push(rest);
+        }
+        const base = cleaned.join('；');
+        if (!desiredRemark) return wrapSpecialRemark(base);
+        return wrapSpecialRemark(base ? base + '；' + desiredRemark : desiredRemark);
     }
 
     // 仅同步 DOM/输入值，不在这里重绘预览，避免启动阶段读取尚未初始化的预览常量。
@@ -11907,10 +11949,8 @@
         }
         const input = document.getElementById('re-special-remark');
         if (!input) return;
-        // 单限只限制方案二；拓展未打开时没有方案二，不能自动写特殊备注。
-        const desired = noLock || (mode === 'plan2' && !isPlanTwoSelected())
-            ? ''
-            : getAppStoreSpecialRemarkText(mode);
+        // 三档：both/plan2 写方案文案；none（无锁、未命中且无方案二）只清理不写。
+        const desired = getAppStoreSpecialRemarkText(mode);
         if (!appStoreRemarkInitialized) {
             const next = composeAppStoreSpecialRemark(input.value, desired);
             if (input.value !== next) input.value = next;
@@ -12015,6 +12055,7 @@
         }
         cachedDiscount = null;
         cachedProductModel = '';
+        cachedPackageInfo = '';
         syncHuaweiExpandRestriction();
         refreshAppStoreRestriction();
         cachedShop = '';
@@ -12159,7 +12200,7 @@
     // 会把用户手写的「客户说满足无锁条件的话就办」削成「客户说的话就办」。
     function stripNoLockRemark(text) {
         if (!text) return '';
-        return String(text)
+        return unwrapSpecialRemark(text)
             .split('；')
             .map(seg => seg.trim())
             .filter(seg => seg && seg !== NOLOCK_REMARK_OK && seg !== NOLOCK_REMARK_NO)
@@ -12174,15 +12215,16 @@
         const base = stripNoLockRemark(input.value);
         // 2. 成本未知时不写入判定（此时比例不可靠），只保留清理结果
         if (getNoLockRatioPercent() === null) {
-            if (input.value !== base) input.value = base;
+            const next = wrapSpecialRemark(base);
+            if (input.value !== next) input.value = next;
             return;
         }
         // 3. 无锁模式激活：追加当前文案（原值非空用「；」连接）；关闭时只清除不写入
         if (noLockModeActive) {
             const text = qualified ? NOLOCK_REMARK_OK : NOLOCK_REMARK_NO;
-            input.value = base ? base + '；' + text : text;
+            input.value = wrapSpecialRemark(base ? base + '；' + text : text);
         } else {
-            input.value = base;
+            input.value = wrapSpecialRemark(base);
         }
     }
 
@@ -12672,11 +12714,12 @@
                     const input = document.getElementById('re-special-remark');
                     if (!input || !orderNo) return;
                     const entry = orderNo + ' 未完结，需要完结此订单';
-                    if (input.value.includes(entry)) {
+                    if (unwrapSpecialRemark(input.value).includes(entry)) {
                         showSuccessToast('该订单已在特殊备注中');
                         return;
                     }
-                    input.value = input.value ? input.value.replace(/[；;]\s*$/, '') + '；' + entry : entry;
+                    const current = unwrapSpecialRemark(input.value).replace(/[；;]\s*$/, '');
+                    input.value = wrapSpecialRemark(current ? current + '；' + entry : entry);
                     showSuccessToast('已追加到特殊备注：' + entry);
                     // 联动预览（对齐序列号点击的现有做法）
                     if (typeof updatePreview === 'function') updatePreview();
@@ -12693,11 +12736,12 @@
                     const input = document.getElementById('re-special-remark');
                     if (!input) return;
                     const entry = serial + ' 此序列号不办理';
-                    if (input.value.includes(entry)) {
+                    if (unwrapSpecialRemark(input.value).includes(entry)) {
                         showSuccessToast('该序列号已在特殊备注中');
                         return;
                     }
-                    input.value = input.value ? input.value.replace(/[；;]\s*$/, '') + '；' + entry : entry;
+                    const current = unwrapSpecialRemark(input.value).replace(/[；;]\s*$/, '');
+                    input.value = wrapSpecialRemark(current ? current + '；' + entry : entry);
                     showSuccessToast('已追加到特殊备注：' + entry);
                 });
             });
@@ -12868,8 +12912,6 @@
 
             const productModel = readProductModel();
             cachedProductModel = productModel;
-            syncHuaweiExpandRestriction();
-            refreshAppStoreRestriction();
 
             // 新版列表页不再有独立「最低首付」行，改用订单金额区的「首付预算」
             const orderRow = tdEl ? tdEl.closest('tr') : null;
@@ -12897,6 +12939,9 @@
             } else if (packageInfo2) {
                 packageInfo = packageInfo2;
             }
+            cachedPackageInfo = packageInfo;
+            syncHuaweiExpandRestriction();
+            refreshAppStoreRestriction();
 
             const shopOrderCount = findNumberAfterLabel(tdText, '店铺订单通过数');
 
@@ -14236,14 +14281,23 @@
     }
     if (rentExpandSwitch) {
         rentExpandSwitch.addEventListener('change', updatePreview);
+        // 拓展打开/关闭决定方案二是否存在，直接影响单限与不限的判定
+        rentExpandSwitch.addEventListener('change', syncAppStoreRestriction);
     }
     if (expandResultInput) {
         expandResultInput.addEventListener('input', updatePreview);
     }
     if (specialRemarkInput) {
         specialRemarkInput.addEventListener('input', updatePreview);
+        // 失焦时把整段重新包回【】，避免用户手动输入把括号打散
+        specialRemarkInput.addEventListener('blur', function() {
+            const next = wrapSpecialRemark(unwrapSpecialRemark(this.value));
+            if (this.value !== next) this.value = next;
+            updatePreview();
+        });
     }
     if (expandTypeSelect) {
+        expandTypeSelect.addEventListener('change', syncAppStoreRestriction);
         expandTypeSelect.addEventListener('change', updatePreview);
     }
     if (expandOrderResultSelect) {
