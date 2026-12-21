@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         系统管理面板
 // @namespace    http://tampermonkey.net/
-// @version      8.6.3
+// @version      8.7.0
 // @description  系统管理面板
 // @icon         https://p3-pc.douyinpic.com/img/aweme-avatar/douyin-user-image-file_d94be463567406ff89d93cbd2c6d4290~c5_300x300.jpeg
 // @author       KireMing
@@ -140,7 +140,7 @@
             <div class="re-panel-header">
                 <div class="re-panel-header-left">
                     <span class="re-panel-title">系统管理面板</span>
-                    <span class="re-panel-version">V8.6.3</span>
+                    <span class="re-panel-version">V8.7.0</span>
                     <span class="re-review-energy" id="re-review-energy" style="display:none;"><span class="re-review-energy-bar"><span class="re-review-energy-fill"></span><span class="re-review-energy-pct">0%</span></span><span class="re-review-energy-count">0/0</span></span>
                 </div>
                 <span class="re-header-data">【客户办单：数据丢失】 你 0岁 数据丢失【SJMM旗舰店】</span>
@@ -349,6 +349,18 @@
                                         <span>商品信息</span>
                                         <span class="re-member-amount" id="re-member-amount" style="display: none;"></span>
                                     </div>
+                                    <table class="re-apply-stats" aria-label="店铺统计">
+                                        <thead><tr>
+                                            <th class="re-data-label" scope="col">办单次数</th>
+                                            <th class="re-data-label" scope="col">店铺逾期</th>
+                                            <th class="re-data-label" scope="col">店铺离线</th>
+                                        </tr></thead>
+                                        <tbody><tr>
+                                            <td class="re-data-value" id="re-shop-order-count">-- 次</td>
+                                            <td class="re-data-value re-value-success re-clickable" id="re-shop-overdue">--</td>
+                                            <td class="re-data-value re-value-success re-clickable" id="re-shop-offline">--</td>
+                                        </tr></tbody>
+                                    </table>
                                     <div class="re-data-row">
                                         <span class="re-data-label">机型型号</span>
                                         <span class="re-data-value" id="re-product-info">--</span>
@@ -362,24 +374,12 @@
                                         <span class="re-data-value" id="re-package-info">--</span>
                                     </div>
                                     <div class="re-data-row">
-                                        <span class="re-data-label">办单次数</span>
-                                        <span class="re-data-value" id="re-shop-order-count">-- 次</span>
-                                    </div>
-                                    <div class="re-data-row">
                                         <span class="re-data-label">店铺备注</span>
                                         <span class="re-data-value re-value-remark" id="re-shop-remark">暂无备注</span>
                                     </div>
                                     <div class="re-data-row">
                                         <span class="re-data-label">店铺类别</span>
                                         <span class="re-data-value" id="re-shop-category">出资商家</span>
-                                    </div>
-                                    <div class="re-data-row">
-                                        <span class="re-data-label">店铺逾期</span>
-                                        <span class="re-data-value re-value-success re-clickable" id="re-shop-overdue">--</span>
-                                    </div>
-                                    <div class="re-data-row">
-                                        <span class="re-data-label">店铺离线</span>
-                                        <span class="re-data-value re-value-success re-clickable" id="re-shop-offline">--</span>
                                     </div>
                                 </div>
                                 <div class="re-data-col">
@@ -3855,9 +3855,10 @@
         const tags = Array.isArray(record.tags) ? record.tags.slice() : [];
         if (/huawei/i.test(record.model || '') && !tags.includes('华为系列')) tags.push('华为系列');
         const remarkText = normalizeAppStoreRemark(record.preview).replace(/[【】]/g, '');
-        const hasPlan2 = remarkText.includes(APPSTORE_RESTRICTION_REMARK_PLAN2)
+        const mode = getStaffRemarkAppStoreMode(record.preview);
+        const hasPlan2 = mode === 'plan2' || remarkText.includes(APPSTORE_RESTRICTION_REMARK_PLAN2)
             || remarkText.includes(`仅方案2需${APPSTORE_LIMIT_TEXT}`);
-        const hasBoth = remarkText.includes(APPSTORE_RESTRICTION_REMARK_BOTH_ONLY)
+        const hasBoth = mode === 'both' || remarkText.includes(APPSTORE_RESTRICTION_REMARK_BOTH_ONLY)
             || (!hasPlan2 && remarkText.includes(`需${APPSTORE_LIMIT_TEXT}`));
         // 老记录只有通用标签时，优先按备注区分方案，缺少备注则沿用双限。
         const legacyIndex = tags.indexOf('AppStore限制');
@@ -7325,8 +7326,16 @@
     }
 
     function getStaffRemarkAppStoreMode(text) {
-        const normalized = String(text || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-        const parts = normalized.split(/(方案[一二]:)/);
+        const normalized = normalizeAppStoreRemark(text).normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+        // 新版只看方案正文；旧版的限制标记可能出现在手写备注后、或旧价格段之后。
+        const block = normalized.match(/【(方案[一二]:[^】]*?元\(\d+\.\d{2}%\)[^】]*)】/);
+        const body = block?.[1] || normalized.split(/[【】;|]/).find(part =>
+            /^(?:方案一:|仅方案2需|(?:方案1和2均)?需).*appstore下载限制/.test(part)) || normalized;
+        // 只有方案二时不能反推方案一是否受限，交回原风控逻辑。
+        if (/^方案一:appstore下载限制(?:,\d+(?:\.\d+)?元\(\d+\.\d{2}%\))?$/.test(body)) return 'both';
+        if (body === '仅方案2需appstore下载限制') return 'plan2';
+        if (/^(?:方案1和2均)?需appstore下载限制$/.test(body)) return 'both';
+        const parts = body.split(/(方案[一二]:)/);
         if (parts.length !== 5 || parts[1] !== '方案一:' || parts[3] !== '方案二:') return '';
         const planOne = parts[2].replace(/[、,;]+$/, '');
         const planTwo = parts[4].split('】')[0];
@@ -7440,22 +7449,17 @@
             badgeWrap.style.display = badgeWrap.children.length ? 'inline-flex' : 'none';
         }
         const input = document.getElementById('re-special-remark');
-        if (!input) return;
-        // 备注判定结果决定标签，特殊备注仍按实际启用的方案生成。
-        const desired = getAppStoreSpecialRemarkText(mode);
-        if (!appStoreRemarkInitialized) {
+        if (!input) return mode;
+        // 普通方案的限制直接写在金额前，不再追加自动标记；取消仍沿用原来的处理。
+        const desired = document.getElementById('re-order-result')?.value === '取消'
+            ? getAppStoreSpecialRemarkText(mode) : '';
+        if (!appStoreRemarkInitialized || desired !== appStoreDesiredRemark) {
             const next = composeAppStoreSpecialRemark(input.value, desired);
             if (input.value !== next) input.value = next;
             appStoreRemarkInitialized = true;
             appStoreDesiredRemark = desired;
-            return;
         }
-        // 无锁模式、风控单限/双限切换时同步自动标记；只替换固定标记，不覆盖用户手写内容。
-        if (desired !== appStoreDesiredRemark) {
-            const next = composeAppStoreSpecialRemark(input.value, desired);
-            if (input.value !== next) input.value = next;
-            appStoreDesiredRemark = desired;
-        }
+        return mode;
     }
 
     function refreshAppStoreRestriction() {
@@ -7748,11 +7752,14 @@
     }
     // ==================== 无锁模式 END ====================
 
-    // 手机成本和 V5 首付分别加载，任一项到达都要按最新值刷新降幅。
+    // 成本和 V5 首付异步到达，同时刷新方案占比与风控降幅。
     function refreshRiskCalculations() {
         if (!previewsReady) return;
         if (noLockModeActive) refreshNoLockUI();
-        else updateRiskPreview();
+        else {
+            updatePreview();
+            updateRiskPreview();
+        }
     }
 
     // ==================== 工作流预览（蛇形节点链） ====================
@@ -8454,8 +8461,8 @@
             const shopOffline = findNumberAfterLabel(tdText, '店铺订单离线率');
 
             // 新版列表的订单金额区直接带「成本」，作为手机成本（后续如能取到费用信息会再覆盖）
-            const phoneCostMatch = amountText.match(/成本[：:]\s*([\d.]+)/);
-            const phoneCostFromRow = phoneCostMatch ? phoneCostMatch[1] : '';
+            const phoneCostMatch = amountText.match(/成本[：:]\s*[¥￥]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)/);
+            const phoneCostFromRow = planAmount(phoneCostMatch?.[1]);
             if (phoneCostFromRow) {
                 const phoneCostInput = document.getElementById('re-phone-cost');
                 if (phoneCostInput) {
@@ -8963,6 +8970,8 @@
     }
 
     function fetchLinkedPageData() {
+        const generation = orderContextGeneration;
+        const orderNo = getPanelOrderNo();
         // 重置联系人区：清掉上一单残留的手机号/使用时长，避免自动查询误用旧值
         const contactPhoneReset = document.getElementById('re-contact-phone');
         if (contactPhoneReset) {
@@ -8998,6 +9007,9 @@
                         const parser = new DOMParser();
                         const doc = parser.parseFromString(response.responseText, 'text/html');
 
+                        // 切单后丢弃旧费用响应，包含 A → B → A 的情况。
+                        if (!orderNo || generation !== orderContextGeneration || orderNo !== getPanelOrderNo()
+                            || orderNo !== readCurrentOrderNo()) return;
                         // 通过匹配表头字段获取手机成本和指导价
                         let phoneCost = '';
                         let guidePrice = '';
@@ -9127,7 +9139,7 @@
                         const guidePriceInput = document.getElementById('re-guide-price');
                         const phoneCostDiffContainer = document.getElementById('re-phone-cost-diff');
 
-                        phoneCost = String(phoneCost || '').replace(/[^\d.]/g, '');
+                        phoneCost = planAmount(phoneCost);
                         guidePrice = String(guidePrice || '').replace(/[^\d.]/g, '');
                         const phoneCostNum = parseFloat(phoneCost) || 0;
                         const guidePriceNum = parseFloat(guidePrice) || 0;
@@ -9229,8 +9241,7 @@
             if (this.classList.contains('empty')) {
                 return;
             }
-            if (!validateExpansionBeforeSubmit()) return;
-            updatePreview();
+            if (!validateStaffPreview()) return;
             const previewContent = getPreviewText();
 
             if (!previewContent) {
@@ -9548,6 +9559,16 @@
         return false;
     }
 
+    // 仅校验客服备注；独立的风控备注不依赖新版方案文案。
+    function validateStaffPreview() {
+        if (!validateExpansionBeforeSubmit()) return false;
+        const issue = updatePreview();
+        if (!issue) return true;
+        showTooltip(issue.error, window.innerWidth / 2, window.innerHeight / 2);
+        document.getElementById(issue.field)?.focus();
+        return false;
+    }
+
     function validateExpansionBeforeSubmit() {
         if (!isExpansionPriceCheckActive()) return true;
         const orderCancelled = document.getElementById('re-order-result')?.value === '取消';
@@ -9732,31 +9753,57 @@
     const previewExpand = document.getElementById('re-preview-expand');
     const previewRemark = document.getElementById('re-preview-remark');
 
+    // 只接受单个金额。保留原小数位，避免把区间、百分号或混合文本误报成价格。
+    function planAmount(raw) {
+        const match = String(raw ?? '').trim().match(/^[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*元?$/);
+        return match ? match[1].replace(/,/g, '') : '';
+    }
+
+    // 两个十进制金额补齐到同一精度，用整数算百分之一百分点，恰好半分时向上舍入。
+    function formatPlanPercentage(amount, cost) {
+        const [a, af = ''] = amount.split('.');
+        const [c, cf = ''] = cost.split('.');
+        const digits = Math.max(af.length, cf.length);
+        const numerator = BigInt(a + af.padEnd(digits, '0')) * 10000n;
+        const denominator = BigInt(c + cf.padEnd(digits, '0'));
+        const rounded = (numerator + denominator / 2n) / denominator;
+        return String(rounded / 100n) + '.' + String(rounded % 100n).padStart(2, '0') + '%';
+    }
+
+    function buildPlanRemark(first, second, rawCost, mode) {
+        if (!first && !second) return { error: '请先填 审核价格', field: 're-audit-result' };
+        const cost = planAmount(rawCost);
+        if (!/[1-9]/.test(cost)) return { error: '手机成本缺失或无效，请重新获取订单数据', field: 're-phone-cost' };
+        const plans = [];
+        for (const [label, raw, restriction] of [
+            ['方案一', first, mode === 'both' ? 'App store下载限制，' : ''],
+            ['方案二', second, mode === 'both' || mode === 'plan2' ? 'App Store下载限制 + id不可更换，' : '']
+        ]) {
+            if (!raw) continue;
+            const amount = planAmount(raw);
+            if (!amount) return { error: label + '金额格式有误，请填写数字',
+                field: label === '方案一' ? 're-audit-result' : 're-expand-result' };
+            plans.push(label + '：' + restriction + amount + '元（' + formatPlanPercentage(amount, cost) + '）');
+        }
+        return { text: '【' + plans.join('、') + '】' };
+    }
+
     function updatePreview() {
-        syncAppStoreRestriction();
+        const mode = syncAppStoreRestriction();
         const auditText = auditResultInput2?.value || '';
         const orderResult = orderResultSelect?.value || '';
         const expandChecked = rentExpandSwitch?.checked || false;
         const expandType = expandTypeSelect?.value || '';
         const expandResult = expandResultInput?.value || '';
         const expandOrderResult = expandOrderResultSelect?.value || '';
-        const specialRemark = specialRemarkInput?.value || '';
-
-        const previewContent = getPreviewText();
+        const standard = !noLockModeActive && orderResult !== '取消';
+        const includePlanTwo = standard && isPlanTwoSelected();
+        const specialRemark = standard ? unwrapSpecialRemark(specialRemarkInput?.value) : specialRemarkInput?.value || '';
         const staffRemarkBtn = document.getElementById('re-btn-staff-remark');
         const previewBox = document.querySelector('.re-preview-box');
-
-        if (staffRemarkBtn) {
-            if (!previewContent || previewContent === '请先填 审核价格' || previewContent === '请先填 正常上锁' || previewContent === '请先填 无锁结果' || previewContent === '订单取消') {
-                staffRemarkBtn.classList.add('disabled');
-                staffRemarkBtn.setAttribute('disabled', 'true');
-            } else {
-                staffRemarkBtn.classList.remove('disabled');
-                staffRemarkBtn.removeAttribute('disabled');
-            }
-        }
-
         const noLockQualified = isNoLockQualified();
+        const plan = standard ? buildPlanRemark(auditText.trim(), includePlanTwo ? expandResult.trim() : '',
+            document.getElementById('re-phone-cost')?.value, mode) : null;
 
         if (previewMain) {
             if (orderResult === '取消') {
@@ -9772,21 +9819,12 @@
                 } else {
                     previewMain.textContent = cachedName || '';
                 }
+            } else if (standard) {
+                previewMain.textContent = plan.error || (cachedName ? cachedName + '：' : '') + plan.text;
             } else if (auditText.trim() === '') {
                 previewMain.innerHTML = '<span class="re-preview-placeholder">请先填 ' + getLockLabel() + '</span>';
-            } else if (noLockModeActive) {
-                // 无锁模式话术：客户姓名 | 上锁方式（正常上锁）：价格，审核结果
-                let previewText = (cachedName ? cachedName : '') + ' | ' + getLockLabel() + '：' + auditText + '，' + orderResult;
-                previewMain.textContent = previewText;
             } else {
-                let previewText = '';
-                const mainLabel = '方案一：';
-                if (cachedName) {
-                    previewText = cachedName + '：' + mainLabel + auditText + ' ' + orderResult;
-                } else {
-                    previewText = mainLabel + auditText + ' ' + orderResult;
-                }
-                previewMain.textContent = previewText;
+                previewMain.textContent = (cachedName || '') + ' | ' + getLockLabel() + '：' + auditText + '，' + orderResult;
             }
         }
 
@@ -9800,7 +9838,7 @@
                     previewExpand.textContent = '';
                     previewExpand.style.display = 'none';
                 }
-            } else if (expandChecked && expandResult) {
+            } else if (!plan?.error && !includePlanTwo && expandChecked && expandResult) {
                 const typeText = expandType ? expandType.replace(/：$/, '') + '：' : '';
                 previewExpand.textContent = ' | ' + typeText + expandResult + ' ' + expandOrderResult;
                 previewExpand.style.display = 'inline';
@@ -9811,7 +9849,7 @@
         }
 
         if (previewRemark) {
-            if (specialRemark.trim()) {
+            if (!plan?.error && specialRemark.trim()) {
                 previewRemark.textContent = ' | ' + specialRemark;
                 previewRemark.style.display = 'inline';
             } else {
@@ -9821,13 +9859,13 @@
         }
 
         const finalContent = getPreviewText();
-        if (previewBox) {
-            if (!finalContent || finalContent === '请先填 审核价格' || finalContent === '请先填 正常上锁' || finalContent === '请先填 无锁结果') {
-                previewBox.classList.add('empty');
-            } else {
-                previewBox.classList.remove('empty');
-            }
+        const empty = !!plan?.error || !finalContent || finalContent === '请先填 正常上锁' || finalContent === '请先填 无锁结果';
+        previewBox?.classList.toggle('empty', empty);
+        if (staffRemarkBtn) {
+            staffRemarkBtn.disabled = empty || finalContent === '订单取消';
+            staffRemarkBtn.classList.toggle('disabled', staffRemarkBtn.disabled);
         }
+        return plan?.error ? plan : null;
     }
 
     if (auditResultInput2) {
@@ -10527,8 +10565,7 @@
                 return;
             }
 
-            if (!validateExpansionBeforeSubmit()) return;
-            updatePreview();
+            if (!validateStaffPreview()) return;
             const previewContent = getPreviewText();
 
             if (!previewContent) {
@@ -10646,7 +10683,7 @@
                 return;
             }
 
-            if (!validateExpansionBeforeSubmit()) return;
+            if (!validateStaffPreview()) return;
             const processOrderGeneration = orderContextGeneration;
             const orderResultSelect = document.getElementById('re-order-result');
             const orderResult = orderResultSelect ? orderResultSelect.value : '';
@@ -10701,14 +10738,13 @@
                     return;
                 }
                 // 等待客服名期间可能再次编辑价格，真正发送前复核一次。
-                if (!validateExpansionBeforeSubmit()) {
+                if (!validateStaffPreview()) {
                     autoProcessBtn.classList.remove('processing');
                     autoProcessBtn.disabled = false;
                     submitInProgress = false;
                     abortWorkflow();
                     return;
                 }
-                updatePreview();
                 updateRiskPreview();
                 const previewContent = getPreviewText();
 
