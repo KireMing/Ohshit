@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         系统管理面板
 // @namespace    http://tampermonkey.net/
-// @version      8.7.0
+// @version      8.7.1
 // @description  系统管理面板
 // @icon         https://p3-pc.douyinpic.com/img/aweme-avatar/douyin-user-image-file_d94be463567406ff89d93cbd2c6d4290~c5_300x300.jpeg
 // @author       KireMing
@@ -140,7 +140,7 @@
             <div class="re-panel-header">
                 <div class="re-panel-header-left">
                     <span class="re-panel-title">系统管理面板</span>
-                    <span class="re-panel-version">V8.7.0</span>
+                    <span class="re-panel-version">V8.7.1</span>
                     <span class="re-review-energy" id="re-review-energy" style="display:none;"><span class="re-review-energy-bar"><span class="re-review-energy-fill"></span><span class="re-review-energy-pct">0%</span></span><span class="re-review-energy-count">0/0</span></span>
                 </div>
                 <span class="re-header-data">【客户办单：数据丢失】 你 0岁 数据丢失【SJMM旗舰店】</span>
@@ -438,7 +438,7 @@
                                             <div class="re-data-form-inline" id="re-expand-switch-inline">
                                                 <label class="re-form-label" id="re-expand-switch-label">拓展</label>
                                                 <label class="re-switch">
-                                                    <input type="checkbox" id="re-rent-expand">
+                                                    <input type="checkbox" id="re-rent-expand" aria-labelledby="re-expand-switch-label">
                                                     <span class="re-switch-slider"></span>
                                                 </label>
                                                 <select class="re-select re-rent-expand-select" id="re-expand-type">
@@ -3837,6 +3837,7 @@
             const appStoreMode = getAppStoreBadgeMode();
             if (appStoreMode === 'both') tags.push('双限');
             else if (appStoreMode === 'plan2') tags.push('单限');
+            else if (appStoreMode === 'plan1') tags.push('仅方案一');
         }
         try {
             const headerText = panel.querySelector('.re-header-data')?.textContent || '';
@@ -3854,6 +3855,8 @@
     function getHistoryRecordTags(record) {
         const tags = Array.isArray(record.tags) ? record.tags.slice() : [];
         if (/huawei/i.test(record.model || '') && !tags.includes('华为系列')) tags.push('华为系列');
+        // 单方案正文与普通双限未开拓展时相同，只有提交时的标签能区分，不能仅凭话术锁定。
+        if (tags.includes('仅方案一')) return tags;
         const remarkText = normalizeAppStoreRemark(record.preview).replace(/[【】]/g, '');
         const mode = getStaffRemarkAppStoreMode(record.preview);
         const hasPlan2 = mode === 'plan2' || remarkText.includes(APPSTORE_RESTRICTION_REMARK_PLAN2)
@@ -3878,7 +3881,7 @@
     // 历史标签筛选状态（月份标题右侧下拉，全局生效）
     let historyTagFilter = '';
 
-    const HISTORY_TAG_OPTIONS = ['无锁模式', '复购客户', '超龄客户', '设备相同', '历史同机型', '华为系列', '双限', '单限'];
+    const HISTORY_TAG_OPTIONS = ['无锁模式', '复购客户', '超龄客户', '设备相同', '历史同机型', '华为系列', '双限', '单限', '仅方案一'];
 
     // 筛选下拉的选项 HTML（月份标题与空态操作栏共用）
     function buildTagFilterOptionsHtml() {
@@ -7185,13 +7188,17 @@
         return /huawei/i.test(cachedProductModel) || /华为/.test(cachedPackageInfo);
     }
 
-    function syncHuaweiExpandRestriction() {
-        const restricted = isHuaweiSeries();
+    // 两类限制共用开关，华为和 App Store 徽标各自独立。
+    function syncExpandRestriction(mode) {
+        const huawei = isHuaweiSeries();
+        const restricted = huawei || mode === 'plan1';
+        const restrictionTitle = huawei ? '华为系列只有一个方案，不支持拓展'
+            : mode === 'plan1' ? 'T10 与 L10 同时命中，仅允许方案一，不支持拓展' : '';
         const expandSwitch = document.getElementById('re-rent-expand');
         if (expandSwitch) {
-            expandSwitch.disabled = restricted;
+            if (expandSwitch.disabled !== restricted) expandSwitch.disabled = restricted;
             const switchLabel = expandSwitch.closest('.re-switch');
-            if (switchLabel) switchLabel.title = restricted ? '华为系列只有一个方案，不支持拓展' : '';
+            if (switchLabel && switchLabel.title !== restrictionTitle) switchLabel.title = restrictionTitle;
             if (restricted && expandSwitch.checked) {
                 expandSwitch.checked = false;
                 expandSwitch.dispatchEvent(new Event('change'));
@@ -7202,20 +7209,20 @@
         const badgeWrap = document.getElementById('re-expand-restrict-badge');
         if (badgeWrap) {
             const existing = badgeWrap.querySelector('.re-huawei-badge');
-            if (restricted && !existing) {
+            if (huawei && !existing) {
                 const badge = document.createElement('span');
                 badge.className = 're-huawei-badge';
                 badge.textContent = '华为系列';
-                badge.title = '华为系列只有一个方案，不支持拓展';
+                badge.title = restrictionTitle;
                 badgeWrap.appendChild(badge);
-            } else if (!restricted && existing) {
+            } else if (!huawei && existing) {
                 existing.remove();
             }
             badgeWrap.style.display = badgeWrap.children.length ? 'inline-flex' : 'none';
         }
     }
 
-    // 优先按本单最新有效授权备注判定单双限，无法识别时沿用原机型和风控等级规则。
+    // 专项仅方案一优先；其余订单按最新有效授权备注、机型及风控等级判定单双限。
     const APPSTORE_LIMIT_TEXT = 'Appstore下载限制';
     const APPSTORE_RESTRICTION_REMARK_BOTH_ONLY = `方案一：${APPSTORE_LIMIT_TEXT}`;
     const APPSTORE_PLAN2_TEXT = `方案二：${APPSTORE_LIMIT_TEXT}+限制ID`;
@@ -7290,6 +7297,13 @@
         };
     }
 
+    // 17/18 Pro Max 仅在 T10 与 L10 同时命中时强制只保留方案一。
+    function isT10L10SinglePlan(levels = getCurrentAppStoreRestrictionLevels()) {
+        if (levels.t !== 'T10' || levels.l !== 'L10' || noLockModeActive || isHuaweiSeries()) return false;
+        const model = getAppStoreRestrictionModel(cachedProductModel);
+        return model === '17ProMax' || model === '18ProMax';
+    }
+
     function isAppStoreNoLockMode() {
         const panelEl = document.getElementById('re-system-panel');
         return !!(panelEl && panelEl.classList.contains('re-no-lock-mode'));
@@ -7351,6 +7365,7 @@
         if (!orderNo || orderNo !== readCurrentOrderNo()) return { mode: 'none', source: '' };
         const logicSource = '面板逻辑获取';
         if (isAppStoreNoLockMode() || isHuaweiSeries()) return { mode: 'none', source: logicSource };
+        if (isT10L10SinglePlan(levels)) return { mode: 'plan1', source: 'T10 + L10 专项规则' };
         const remarkMode = getStaffRemarkAppStoreMode(getLatestOrderStaffRemark());
         if (remarkMode) return { mode: remarkMode, source: '客服备注获取' };
         if (levels.t || levels.l) return { mode: 'both', source: logicSource };
@@ -7363,10 +7378,14 @@
     }
 
     function getAppStoreBadgeText(mode) {
+        if (mode === 'plan1') return APPSTORE_LIMIT_TEXT + '[仅方案一]';
         return APPSTORE_LIMIT_TEXT + (mode === 'both' ? '[双限]' : '[单限]');
     }
 
     function getAppStoreBadgeTooltip(mode) {
+        if (mode === 'plan1') {
+            return `T10 与 L10 同时命中：只保留方案一并执行${APPSTORE_LIMIT_TEXT}；方案二不可用。`;
+        }
         const base = mode === 'both'
             ? `双限：两个方案均执行${APPSTORE_LIMIT_TEXT}。\n${APPSTORE_RESTRICTION_REMARK_BOTH_ONLY}，ID可更换。`
             : `单限：仅方案二执行${APPSTORE_LIMIT_TEXT}。\n方案一：正常上锁，ID可更换。`;
@@ -7375,16 +7394,22 @@
 
     function getAppStoreSpecialRemarkText(mode) {
         if (mode === 'both') {
-            // 双限：方案二存在才写含方案二的长文案，否则只写方案一限制
+            // 双限：方案二存在才写双方案话术，否则只写方案一限制
             return isPlanTwoSelected() ? APPSTORE_RESTRICTION_REMARK_BOTH : APPSTORE_RESTRICTION_REMARK_BOTH_ONLY;
         }
+        if (mode === 'plan1') return APPSTORE_RESTRICTION_REMARK_BOTH_ONLY;
         if (mode === 'plan2' && isPlanTwoSelected()) return APPSTORE_RESTRICTION_REMARK_PLAN2;
         return '';
     }
 
-    function isPlanTwoSelected() {
+    // 无锁结果和拓展共用价格输入框，只有启用且未锁定的开关才能带出拓展数据。
+    function isExpansionActive() {
         const expandSwitch = document.getElementById('re-rent-expand');
-        if (!expandSwitch || !expandSwitch.checked) return false;
+        return !noLockModeActive && !!expandSwitch?.checked && !expandSwitch.disabled;
+    }
+
+    function isPlanTwoSelected() {
+        if (!isExpansionActive()) return false;
         const expandType = document.getElementById('re-expand-type');
         return !!(expandType && String(expandType.value || '').includes('方案二'));
     }
@@ -7428,9 +7453,10 @@
         const { mode, source } = getAppStoreRestrictionDecision(levels);
         const sourceDisplay = document.getElementById('re-appstore-source');
         if (sourceDisplay && sourceDisplay.textContent !== source) sourceDisplay.textContent = source;
-        const logicBoth = mode === 'both' && source === '面板逻辑获取';
-        document.getElementById('re-risk-level')?.classList.toggle('re-appstore-trigger', logicBoth && !!levels.t);
-        document.getElementById('re-shipping-risk-grade')?.classList.toggle('re-appstore-trigger', logicBoth && !!levels.l);
+        syncExpandRestriction(mode);
+        const fromLevels = mode === 'plan1' || (mode === 'both' && source === '面板逻辑获取');
+        document.getElementById('re-risk-level')?.classList.toggle('re-appstore-trigger', fromLevels && !!levels.t);
+        document.getElementById('re-shipping-risk-grade')?.classList.toggle('re-appstore-trigger', fromLevels && !!levels.l);
         const noLock = mode === 'none';
         const badgeWrap = document.getElementById('re-expand-restrict-badge');
         if (badgeWrap) {
@@ -7553,7 +7579,6 @@
         cachedDiscount = null;
         cachedProductModel = '';
         cachedPackageInfo = '';
-        syncHuaweiExpandRestriction();
         refreshAppStoreRestriction();
         cachedShop = '';
         cachedNewChainLink = null;
@@ -7731,7 +7756,7 @@
         const expandSwitch = document.getElementById('re-rent-expand');
         const expandResultRow = document.querySelector('.re-expand-result-row');
         if (expandSwitch) {
-            const restore = noLockExpandSnapshot === true && !isHuaweiSeries();
+            const restore = noLockExpandSnapshot === true && !isHuaweiSeries() && !isT10L10SinglePlan();
             if (expandSwitch.checked !== restore) {
                 expandSwitch.checked = restore;
                 expandSwitch.dispatchEvent(new Event('change'));
@@ -7932,7 +7957,6 @@
             const customerCell = getCurrentCustomerCell();
             const auditStaffName = getCurrentAuditStaffName();
             cachedProductModel = readProductModel();
-            syncHuaweiExpandRestriction();
             refreshAppStoreRestriction();
             const nameParagraph = customerCell
                 ? Array.from(customerCell.querySelectorAll('p')).find(p => p.textContent.includes('姓名：'))
@@ -8446,7 +8470,6 @@
                 packageInfo = packageInfo2;
             }
             cachedPackageInfo = packageInfo;
-            syncHuaweiExpandRestriction();
             refreshAppStoreRestriction();
 
             const shopOrderCount = findNumberAfterLabel(tdText, '店铺订单通过数');
@@ -8535,7 +8558,6 @@
                 };
 
                 // 胶囊区重建后补回机型限制、AppStore 管控和无锁状态。
-                syncHuaweiExpandRestriction();
                 if (noLockModeActive) refreshNoLockUI();
                 refreshAppStoreRestriction();
             }
@@ -9530,12 +9552,8 @@
     }
 
     // 只有常规拓展价格需要小于审核价格；无锁结果仍遵循独立的原有规则。
-    function isExpansionPriceCheckActive() {
-        return !noLockModeActive && !isHuaweiSeries() && !!document.getElementById('re-rent-expand')?.checked;
-    }
-
     function confirmExpansionPriceRelation(changedInput = expandPriceInput) {
-        if (!isExpansionPriceCheckActive()) return true;
+        if (!isExpansionActive()) return true;
         const auditPrice = parseMoneyInput(auditResultInput?.value);
         const expandPrice = parseMoneyInput(expandPriceInput?.value);
         if (auditPrice === null || expandPrice === null || expandPrice < auditPrice) {
@@ -9570,7 +9588,7 @@
     }
 
     function validateExpansionBeforeSubmit() {
-        if (!isExpansionPriceCheckActive()) return true;
+        if (!isExpansionActive()) return true;
         const orderCancelled = document.getElementById('re-order-result')?.value === '取消';
         if (!orderCancelled && rejectedExpansionPrice?.generation === orderContextGeneration && !rejectedExpansionPrice.input.value.trim()) {
             const input = rejectedExpansionPrice.input;
@@ -9710,8 +9728,8 @@
 
     if (rentExpandSwitch && rentExpandSelect && expandResultRow) {
         rentExpandSwitch.addEventListener('change', function(e) {
-            // 同时拦截脚本恢复状态触发的 change，避免华为订单重新开启拓展。
-            if (isHuaweiSeries()) this.checked = false;
+            // 程序恢复表单时也不能重新勾选已锁定的拓展。
+            if (this.disabled) this.checked = false;
             if (this.checked) {
                 rentExpandSelect.classList.add('re-visible');
                 expandResultRow.classList.add('re-visible');
@@ -9770,20 +9788,22 @@
         return String(rounded / 100n) + '.' + String(rounded % 100n).padStart(2, '0') + '%';
     }
 
-    function buildPlanRemark(first, second, rawCost, mode) {
+    function buildPlanRemark(first, second, rawCost, mode, orderResult, expandOrderResult) {
+        if (mode === 'plan1') second = '';
         if (!first && !second) return { error: '请先填 审核价格', field: 're-audit-result' };
         const cost = planAmount(rawCost);
         if (!/[1-9]/.test(cost)) return { error: '手机成本缺失或无效，请重新获取订单数据', field: 're-phone-cost' };
         const plans = [];
-        for (const [label, raw, restriction] of [
-            ['方案一', first, mode === 'both' ? 'App store下载限制，' : ''],
-            ['方案二', second, mode === 'both' || mode === 'plan2' ? 'App Store下载限制 + id不可更换，' : '']
+        for (const [label, raw, result, restriction] of [
+            ['方案一', first, orderResult, mode === 'both' || mode === 'plan1' ? 'App store下载限制，' : ''],
+            ['方案二', second, expandOrderResult, mode === 'both' || mode === 'plan2' ? 'App Store下载限制 + id不可更换，' : '']
         ]) {
             if (!raw) continue;
             const amount = planAmount(raw);
             if (!amount) return { error: label + '金额格式有误，请填写数字',
                 field: label === '方案一' ? 're-audit-result' : 're-expand-result' };
-            plans.push(label + '：' + restriction + amount + '元（' + formatPlanPercentage(amount, cost) + '）');
+            const suffix = result ? '，' + result : '';
+            plans.push(label + '：' + restriction + amount + '元（' + formatPlanPercentage(amount, cost) + '）' + suffix);
         }
         return { text: '【' + plans.join('、') + '】' };
     }
@@ -9792,18 +9812,18 @@
         const mode = syncAppStoreRestriction();
         const auditText = auditResultInput2?.value || '';
         const orderResult = orderResultSelect?.value || '';
-        const expandChecked = rentExpandSwitch?.checked || false;
+        const expandChecked = isExpansionActive();
         const expandType = expandTypeSelect?.value || '';
         const expandResult = expandResultInput?.value || '';
         const expandOrderResult = expandOrderResultSelect?.value || '';
         const standard = !noLockModeActive && orderResult !== '取消';
-        const includePlanTwo = standard && isPlanTwoSelected();
+        const includePlanTwo = standard && mode !== 'plan1' && isPlanTwoSelected();
         const specialRemark = standard ? unwrapSpecialRemark(specialRemarkInput?.value) : specialRemarkInput?.value || '';
         const staffRemarkBtn = document.getElementById('re-btn-staff-remark');
         const previewBox = document.querySelector('.re-preview-box');
         const noLockQualified = isNoLockQualified();
         const plan = standard ? buildPlanRemark(auditText.trim(), includePlanTwo ? expandResult.trim() : '',
-            document.getElementById('re-phone-cost')?.value, mode) : null;
+            document.getElementById('re-phone-cost')?.value, mode, orderResult, expandOrderResult) : null;
 
         if (previewMain) {
             if (orderResult === '取消') {
@@ -9838,7 +9858,7 @@
                     previewExpand.textContent = '';
                     previewExpand.style.display = 'none';
                 }
-            } else if (!plan?.error && !includePlanTwo && expandChecked && expandResult) {
+            } else if (!plan?.error && mode !== 'plan1' && !includePlanTwo && expandChecked && expandResult) {
                 const typeText = expandType ? expandType.replace(/：$/, '') + '：' : '';
                 previewExpand.textContent = ' | ' + typeText + expandResult + ' ' + expandOrderResult;
                 previewExpand.style.display = 'inline';
@@ -9930,7 +9950,6 @@
         otherRemark: null,
         auditResult: null,
         orderResult: null,
-        rentExpand: null,
         expandType: null,
         expandResult: null,
         expandOrderResult: null,
@@ -10039,19 +10058,15 @@
         }
 
         const expandPriceVal = getCachedElement('expandResult', '#re-expand-result')?.value || '';
+        const expandActive = isExpansionActive();
         if (noLockModeActive) {
             // 无锁模式：无锁结果段不依赖拓展开关（不达标时与正常上锁段并存）
             const expandResult = getCachedElement('expandOrderResult', '#re-expand-order-result')?.value || '';
             if (expandPriceVal) addPart(2, '无锁结果：' + expandPriceVal + '，' + expandResult);
-        } else {
-            const expandChecked = getCachedElement('rentExpand', '#re-rent-expand')?.checked || false;
-            if (expandChecked) {
-                const expandType = getCachedElement('expandType', '#re-expand-type')?.value || '';
-                const expandResult = getCachedElement('expandOrderResult', '#re-expand-order-result')?.value || '';
-                if (expandType && expandPriceVal) {
-                    addPart(2, expandType.replace(/：$/, '') + '：' + expandPriceVal + ' ' + expandResult);
-                }
-            }
+        } else if (expandActive && expandPriceVal) {
+            const expandType = getCachedElement('expandType', '#re-expand-type')?.value || '';
+            const expandResult = getCachedElement('expandOrderResult', '#re-expand-order-result')?.value || '';
+            if (expandType) addPart(2, expandType.replace(/：$/, '') + '：' + expandPriceVal + ' ' + expandResult);
         }
 
         const specialRemark = getCachedElement('specialRemark', '#re-special-remark')?.value || '';
@@ -10072,7 +10087,6 @@
 
         // 拓展有效时并排展示；无锁模式沿用原有单项降幅规则。
         const expandPriceNum = parseFloat(expandPriceVal) || 0;
-        const expandActive = !noLockModeActive && (getCachedElement('rentExpand', '#re-rent-expand')?.checked || false);
         const expandPercent = expandActive && expandPriceNum > 0 && phoneCost > 0 && downPayment > 0
             ? ((expandPriceNum - downPayment) / phoneCost * 100).toFixed(1) : '';
         const expandReductionEl = getCachedElement('expandReduction', '#re-risk-expand-reduction');
@@ -10990,15 +11004,10 @@
             if (expandPrice) {
                 remarkParts.push('无锁结果：' + expandPrice + '，' + expandResultQ);
             }
-        } else {
-            const expandChecked = document.getElementById('re-rent-expand')?.checked || false;
-            if (expandChecked) {
-                const expandType = (document.getElementById('re-expand-type')?.value || '').trim();
-                const expandResult = (document.getElementById('re-expand-order-result')?.value || '').trim();
-                if (expandType && expandPrice) {
-                    remarkParts.push(expandType.replace(/：$/, '') + '：' + expandPrice + ' ' + expandResult);
-                }
-            }
+        } else if (isExpansionActive() && expandPrice) {
+            const expandType = (document.getElementById('re-expand-type')?.value || '').trim();
+            const expandResult = (document.getElementById('re-expand-order-result')?.value || '').trim();
+            if (expandType) remarkParts.push(expandType.replace(/：$/, '') + '：' + expandPrice + ' ' + expandResult);
         }
 
         // 添加降低幅度（达标态下价格取无锁结果）
